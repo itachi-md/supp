@@ -602,31 +602,108 @@
       a.click();
     }
 
-    function importCSV(e) {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const text = reader.result.replace(/^\uFEFF/, '');
-        const lines = text.split(/\r?\n/).filter(Boolean);
-        if (!lines.length) return;
-        const sep = lines[0].includes(';') ? ';' : ',';
-        const dataLines = lines.slice(1);
-        dataLines.forEach(line => {
-          const cols = line.split(sep).map(s => s.replace(/^"|"$/g, '').trim());
-          const [barcode, name, c3, c4, c5, c6, c7] = cols;
-          if (!barcode || !name) return;
-          const item = cols.length >= 7
-            ? normalizeProduct({ barcode, name, buyPrice: c3, price: c4, boxes: c5, unitsPerBox: c6, totalUnits: c7 })
-            : normalizeProduct({ barcode, name, price: c3, stock: c4 });
-          const idx = products.findIndex(p => p.barcode === barcode);
-          if (idx >= 0) products[idx] = item; else products.push(item);
-        });
-        saveAll();
-        alert('تم استيراد المنتجات.');
-      };
-      reader.readAsText(file);
+    function parseCsvRow(line, sep) {
+  const row = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+      else inQuotes = !inQuotes;
+    } else if (ch === sep && !inQuotes) {
+      row.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
     }
+  }
+  row.push(cur.trim());
+  return row;
+}
+
+function toNum(val) {
+  if (val === undefined || val === null) return 0;
+  const cleaned = String(val).replace(/\s+/g, '').replace(',', '.').replace(/[^0-9.-]/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function importCSV(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const text = String(reader.result || '').replace(/^\uFEFF/, '');
+    const rawLines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
+    if (!rawLines.length) return;
+
+    const firstClean = rawLines[0].trim();
+    const sep = firstClean.includes(';') ? ';' : ',';
+
+    let importedCount = 0;
+    const replaceAll = confirm('هل تريد استبدال المنتجات الحالية (الملخبطة) بالكامل بمنتجات الملف؟ اضغط إلغاء للدمج.');
+    if (replaceAll) products = [];
+
+    rawLines.forEach((raw, idx) => {
+      let line = raw.trim();
+      if (line.startsWith('"') && line.endsWith('"') && !line.includes(sep)) {
+        line = line.slice(1, -1).replace(/""/g, '"');
+      }
+      const cols = parseCsvRow(line, sep).map(c => c.replace(/^"|"$/g, '').trim());
+      if (cols.length < 2) return;
+
+      const h0 = cols[0].toLowerCase();
+      if (idx === 0 && (h0.includes('barcode') || h0.includes('code') || h0.includes('ref') || h0.includes('باركود'))) return;
+
+      let barcode = '';
+      let name = '';
+      let buyPrice = 0;
+      let price = 0;
+      let stock = 0;
+
+      if (cols.length >= 5) {
+        [barcode, name] = [cols[0], cols[1]];
+        buyPrice = toNum(cols[2]);
+        price = toNum(cols[3]);
+        stock = toNum(cols[4]);
+      } else if (cols.length === 4) {
+        [barcode, name] = [cols[0], cols[1]];
+        price = toNum(cols[2]);
+        stock = toNum(cols[3]);
+      } else {
+        barcode = cols[0];
+        name = cols[2] || cols[0];
+        price = toNum(cols[1]);
+      }
+
+      if (!barcode && !name) return;
+      if (!barcode) barcode = 'GEN_' + (idx + 1);
+      if (!name) name = barcode;
+      if (!price && buyPrice) price = buyPrice;
+
+      const item = normalizeProduct({
+        barcode,
+        name,
+        buyPrice,
+        price,
+        stock,
+        unitsPerBox: 1,
+        totalUnits: stock
+      });
+
+      const existingIdx = products.findIndex(p => p.barcode === item.barcode);
+      if (existingIdx >= 0) products[existingIdx] = item;
+      else products.push(item);
+      importedCount++;
+    });
+
+    saveAll();
+    e.target.value = '';
+    alert(`تم استيراد ${importedCount} منتج بنجاح.`);
+  };
+  reader.readAsText(file);
+}
 
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(() => {}));
