@@ -1,4 +1,4 @@
-const CACHE_NAME = 'elhouma-pos-v1.13';
+const CACHE_NAME = 'elhouma-pos-v1.14';
 const ASSETS = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', (event) => {
