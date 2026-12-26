@@ -436,17 +436,18 @@ async function toggleScanner(mode) {
 
 async function runNativeLoop(video, mode) {
   const tick = async () => {
-    if (!activeScannerMode || activeScannerMode !== mode || scanLocked) return;
+    if (!activeScannerMode || activeScannerMode !== mode) return;
     try {
-      if (video.readyState >= 2) {
+      if (!scanLocked && video.readyState >= 2) {
         const codes = await nativeDetector.detect(video);
         if (codes && codes.length > 0 && codes[0].rawValue) {
           await onBarcodeDetected(codes[0].rawValue, mode);
-          return;
         }
       }
     } catch (_) {}
-    scanRafId = requestAnimationFrame(tick);
+    if (activeScannerMode === mode) {
+      scanRafId = requestAnimationFrame(tick);
+    }
   };
   scanRafId = requestAnimationFrame(tick);
 }
@@ -467,8 +468,13 @@ async function onBarcodeDetected(rawText, mode) {
     return;
   }
 
-  await stopScanner();
+  // في وضع البيع: نسجّل المنتج ونبقي الكاميرا مفتوحة
   handleBarcodeLookup(code);
+
+  // مهلة 1.2 ثانية لمنع تكرار القراءة في نفس اللحظة، ثم نسمح بالقراءة التالية
+  setTimeout(() => {
+    scanLocked = false;
+  }, 1200);
 }
 
 async function stopScanner() {
