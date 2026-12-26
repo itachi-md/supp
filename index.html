@@ -202,9 +202,18 @@
       </div>
 
       <div class="card">
+        <div class="row" style="margin-bottom:8px; gap:8px; align-items:center;">
+  <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+    <input type="checkbox" id="selectAllInv" onchange="toggleSelectAllInv(this.checked)">
+    <span>تحديد الكل</span>
+  </label>
+  <button id="deleteSelectedBtn" class="btn-warn" type="button" onclick="deleteSelectedProducts()" disabled>
+    حذف المحدد (<span id="selectedInvCount">0</span>)
+  </button>
+</div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>المنتج</th><th>شراء / بيع</th><th>الربح</th><th>المخزون</th><th>إجراء</th></tr></thead>
+            <thead><tr><th></th><th>المنتج</th><th>شراء / بيع</th><th>الربح</th><th>المخزون</th><th>إجراء</th></tr></thead>
             <tbody id="invBody"></tbody>
           </table>
         </div>
@@ -218,6 +227,7 @@
         <div class="row" style="margin-bottom:10px;">
           <button class="btn" onclick="exportCSV()">تصدير CSV</button>
           <input type="file" id="csvFile" accept=".csv,text/csv" onchange="importCSV(event)" />
+          <button class="btn-warn" type="button" onclick="clearProductsConfirm()">تفريغ المخزون</button>
         </div>
         <small style="color:var(--muted);">الصيغة: barcode,name,buyPrice,price,boxes,unitsPerBox,totalUnits</small>
       </div>
@@ -254,10 +264,6 @@
     let credits = JSON.parse(localStorage.getItem(KEY_C) || '[]');
     let purchases = JSON.parse(localStorage.getItem(KEY_B) || '[]');
     let cart = [];
-
-    let html5QrCode = null;
-    let activeScannerMode = null;
-    let lastScan = '';
 
     function saveAll() {
       localStorage.setItem(KEY_P, JSON.stringify(products));
@@ -328,48 +334,171 @@
       e.target.value = '';
     });
 
-    async function toggleScanner(mode) {
-      if (activeScannerMode === mode) return stopScanner();
-      if (activeScannerMode) await stopScanner();
-      if (typeof Html5Qrcode === 'undefined') return alert('مكتبة الكاميرا تحتاج اتصالاً بالإنترنت في أول تحميل.');
+    let codeReader = null;
+let activeStream = null;
+let scanRafId = null;
+let activeScannerMode = null;
+let isStartingScanner = false;
+let isStoppingScanner = false;
+let scanLocked = false;
+let nativeDetector = null;
 
-      document.getElementById('scannerBox-' + mode).classList.remove('hidden');
-      html5QrCode = new Html5Qrcode('reader-' + mode);
+function beepSuccess() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 1050;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    setTimeout(() => { osc.stop(); ctx.close().catch(() => {}); }, 90);
+  } catch (_) {}
+}
+
+async function ensureVideoElement(mode) {
+  const box = document.getElementById('scannerBox-' + mode);
+  box.classList.remove('hidden');
+  let video = document.getElementById('video-' + mode);
+  if (!video) {
+    box.innerHTML = `<video id="video-${mode}" playsinline autoplay muted style="width:100%;max-height:240px;object-fit:cover;display:block;"></video>`;
+    video = document.getElementById('video-' + mode);
+  }
+  return video;
+}
+
+async function toggleScanner(mode) {
+  if (isStartingScanner || isStoppingScanner) return;
+  if (activeScannerMode === mode) {
+    await stopScanner();
+    return;
+  }
+  if (activeScannerMode) await stopScanner();
+
+  isStartingScanner = true;
+  scanLocked = false;
+
+  try {
+    const video = await ensureVideoElement(mode);
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      }
+    });
+
+    activeStream = stream;
+    video.srcObject = stream;
+    await video.play();
+    activeScannerMode = mode;
+
+    if ('BarcodeDetector' in window) {
       try {
-        await html5QrCode.start(
-          { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 240, height: 140 } },
-          async (decodedText) => {
-            if (decodedText === lastScan) return;
-            lastScan = decodedText;
-            setTimeout(() => { lastScan = ''; }, 1200);
-            const code = decodedText.trim();
-            if (mode === 'inv') {
-              pBarcode.value = code;
-              const existing = products.find(p => p.barcode === code);
-              if (existing) editProduct(existing.barcode);
-              await stopScanner();
-            } else {
-              handleBarcodeLookup(code);
-            }
-          }
-        );
-        activeScannerMode = mode;
-      } catch (err) {
-        alert('تعذر فتح الكاميرا (تأكد من HTTPS ومنح الإذن).');
-        stopScanner();
+        nativeDetector = new BarcodeDetector({
+          formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39']
+        });
+        runNativeLoop(video, mode);
+        return;
+      } catch (_) {
+        nativeDetector = null;
       }
     }
 
-    async function stopScanner() {
-      const mode = activeScannerMode;
-      if (html5QrCode && mode) {
-        try { await html5QrCode.stop(); await html5QrCode.clear(); } catch (_) {}
-      }
-      activeScannerMode = null;
-      html5QrCode = null;
-      ['pos','inv'].forEach(m => document.getElementById('scannerBox-' + m).classList.add('hidden'));
+    if (typeof ZXing === 'undefined') {
+      throw new Error('ZXing not loaded');
     }
+    const hints = new Map();
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [
+      ZXing.BarcodeFormat.EAN_13,
+      ZXing.BarcodeFormat.EAN_8,
+      ZXing.BarcodeFormat.UPC_A,
+      ZXing.BarcodeFormat.UPC_E,
+      ZXing.BarcodeFormat.CODE_128,
+      ZXing.BarcodeFormat.CODE_39
+    ]);
+    codeReader = new ZXing.BrowserMultiFormatReader(hints, 250);
+    await codeReader.decodeFromStream(stream, video, (result) => {
+      if (result && !scanLocked) {
+        onBarcodeDetected(result.getText(), mode);
+      }
+    });
+  } catch (err) {
+    alert('تعذر تشغيل الكاميرا بسرعة. تأكد من صلاحية الكاميرا وفتح الرابط عبر HTTPS.');
+    await stopScanner();
+  } finally {
+    isStartingScanner = false;
+  }
+}
+
+async function runNativeLoop(video, mode) {
+  const tick = async () => {
+    if (!activeScannerMode || activeScannerMode !== mode || scanLocked) return;
+    try {
+      if (video.readyState >= 2) {
+        const codes = await nativeDetector.detect(video);
+        if (codes && codes.length > 0 && codes[0].rawValue) {
+          await onBarcodeDetected(codes[0].rawValue, mode);
+          return;
+        }
+      }
+    } catch (_) {}
+    scanRafId = requestAnimationFrame(tick);
+  };
+  scanRafId = requestAnimationFrame(tick);
+}
+
+async function onBarcodeDetected(rawText, mode) {
+  if (scanLocked) return;
+  scanLocked = true;
+  const code = String(rawText || '').trim();
+  if (!code) { scanLocked = false; return; }
+
+  beepSuccess();
+
+  if (mode === 'inv') {
+    await stopScanner();
+    pBarcode.value = code;
+    const existing = products.find(p => p.barcode === code);
+    if (existing) editProduct(existing.barcode);
+    return;
+  }
+
+  await stopScanner();
+  handleBarcodeLookup(code);
+}
+
+async function stopScanner() {
+  if (isStoppingScanner) return;
+  isStoppingScanner = true;
+  try {
+    if (scanRafId) {
+      cancelAnimationFrame(scanRafId);
+      scanRafId = null;
+    }
+    if (codeReader) {
+      try { codeReader.reset(); } catch (_) {}
+      codeReader = null;
+    }
+    if (activeStream) {
+      activeStream.getTracks().forEach(t => t.stop());
+      activeStream = null;
+    }
+    ['pos', 'inv'].forEach(m => {
+      const box = document.getElementById('scannerBox-' + m);
+      if (box) {
+        box.classList.add('hidden');
+        box.innerHTML = '';
+      }
+    });
+    activeScannerMode = null;
+  } finally {
+    isStoppingScanner = false;
+  }
+}
 
     function addToCart(barcode) {
       const p = products.find(x => x.barcode === barcode);
@@ -642,7 +771,8 @@ function importCSV(e) {
     const sep = firstClean.includes(';') ? ';' : ',';
 
     let importedCount = 0;
-    const replaceAll = confirm('هل تريد استبدال المنتجات الحالية (الملخبطة) بالكامل بمنتجات الملف؟ اضغط إلغاء للدمج.');
+    let skippedCount = 0;
+    const replaceAll = confirm('هل تريد استبدال المنتجات الحالية بالكامل بمنتجات الملف؟ اضغط إلغاء للدمج.');
     if (replaceAll) products = [];
 
     rawLines.forEach((raw, idx) => {
@@ -651,7 +781,7 @@ function importCSV(e) {
         line = line.slice(1, -1).replace(/""/g, '"');
       }
       const cols = parseCsvRow(line, sep).map(c => c.replace(/^"|"$/g, '').trim());
-      if (cols.length < 2) return;
+      if (cols.length < 2) { skippedCount++; return; }
 
       const h0 = cols[0].toLowerCase();
       if (idx === 0 && (h0.includes('barcode') || h0.includes('code') || h0.includes('ref') || h0.includes('باركود'))) return;
@@ -677,7 +807,7 @@ function importCSV(e) {
         price = toNum(cols[1]);
       }
 
-      if (!barcode && !name) return;
+      if (!barcode && !name) { skippedCount++; return; }
       if (!barcode) barcode = 'GEN_' + (idx + 1);
       if (!name) name = barcode;
       if (!price && buyPrice) price = buyPrice;
@@ -700,11 +830,17 @@ function importCSV(e) {
 
     saveAll();
     e.target.value = '';
-    alert(`تم استيراد ${importedCount} منتج بنجاح.`);
+    alert(`تم استيراد ${importedCount} منتج (تم تجاهل ${skippedCount} سطر).`);
   };
-  reader.readAsText(file);
+  reader.readAsText(file, 'UTF-8');
 }
 
+    function clearProductsConfirm() {
+  if (!confirm('هل أنت متأكد من حذف جميع المنتجات الحالية؟')) return;
+  products = [];
+  saveAll();
+  alert('تم تفريغ المخزون.');
+}
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(() => {}));
     }
