@@ -228,6 +228,65 @@
           <button class="btn" onclick="exportCSV()">تصدير CSV</button>
           <input type="file" id="csvFile" accept=".csv,text/csv" onchange="importCSV(event)" />
           <button class="btn-warn" type="button" onclick="clearProductsConfirm()">تفريغ المخزون</button>
+          const selectedBarcodes = new Set();
+
+function escapeAttr(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function syncBulkDeleteUI() {
+  const countEl = document.getElementById('selectedInvCount');
+  const btnEl = document.getElementById('deleteSelectedBtn');
+  const selectAllEl = document.getElementById('selectAllInv');
+  const count = selectedBarcodes.size;
+
+  if (countEl) countEl.textContent = String(count);
+  if (btnEl) btnEl.disabled = count === 0;
+
+  if (selectAllEl) {
+    const visibleChecks = Array.from(document.querySelectorAll('.inv-check'));
+    selectAllEl.checked = visibleChecks.length > 0 && visibleChecks.every(cb => cb.checked);
+  }
+}
+
+function toggleProductSelection(barcode, checked) {
+  const key = String(barcode || '').trim();
+  if (!key) return;
+  if (checked) selectedBarcodes.add(key);
+  else selectedBarcodes.delete(key);
+  syncBulkDeleteUI();
+}
+
+function toggleSelectAllInv(checked) {
+  const checks = document.querySelectorAll('.inv-check');
+  checks.forEach(cb => {
+    cb.checked = checked;
+    const key = String(cb.value || '').trim();
+    if (!key) return;
+    if (checked) selectedBarcodes.add(key);
+    else selectedBarcodes.delete(key);
+  });
+  syncBulkDeleteUI();
+}
+
+function deleteSelectedProducts() {
+  const count = selectedBarcodes.size;
+  if (count === 0) return;
+
+  if (!confirm(`هل أنت متأكد من حذف ${count} منتج من المخزون؟`)) return;
+
+  products = products.filter(p => !selectedBarcodes.has(String(p.barcode)));
+  selectedBarcodes.clear();
+  saveAll();
+  renderInventory();
+  syncBulkDeleteUI();
+  alert(`تم حذف ${count} منتج بنجاح.`);
+}
         </div>
         <small style="color:var(--muted);">الصيغة: barcode,name,buyPrice,price,boxes,unitsPerBox,totalUnits</small>
       </div>
@@ -698,7 +757,11 @@ async function stopScanner() {
       invBody.innerHTML = products.map(p => {
         const margin = p.price - (p.buyPrice || 0);
         const detail = p.unitsPerBox > 1 ? `<br><span class="badge">${p.boxes} كرتون × ${p.unitsPerBox}</span>` : '';
+        const barcodeKey = String(p.barcode || '').trim();
+        const safeBarcode = barcodeKey.replace(/"/g, '&quot;');
+        const checkedAttr = barcodeKey && selectedBarcodes.has(barcodeKey) ? 'checked' : '';
         return `<tr>
+          <td><input type="checkbox" class="inv-check" value="${String(p.barcode || '').replace(/"/g, '&quot;')}" ${selectedBarcodes.has(String(p.barcode)) ? 'checked' : ''} onchange="toggleProductSelection(this.value, this.checked)"></td>
           <td><strong>${p.name}</strong><br><small style="color:var(--muted)">${p.barcode}</small></td>
           <td>شراء: ${p.buyPrice} دج<br>بيع: ${p.price} دج</td>
           <td style="color:${margin >= 0 ? '#34d399' : '#f87171'}">${margin} دج</td>
@@ -714,7 +777,9 @@ async function stopScanner() {
       quickList.innerHTML = products.slice(0, 8).map(p =>
         `<button class="btn-sec" onclick="addToCart('${p.barcode}')">${p.name} (${p.price})</button>`
       ).join('');
+      syncBulkDeleteUI();
     }
+      
 
     function renderTodaySales() {
       const today = new Date().toISOString().slice(0,10);
@@ -846,6 +911,56 @@ function importCSV(e) {
   products = [];
   saveAll();
   alert('تم تفريغ المخزون.');
+}
+const selectedBarcodes = new Set();
+
+function syncBulkDeleteUI() {
+  const countEl = document.getElementById('selectedInvCount');
+  const btnEl = document.getElementById('deleteSelectedBtn');
+  const selectAllEl = document.getElementById('selectAllInv');
+  const count = selectedBarcodes.size;
+
+  if (countEl) countEl.textContent = String(count);
+  if (btnEl) btnEl.disabled = count === 0;
+
+  if (selectAllEl) {
+    const visibleChecks = Array.from(document.querySelectorAll('.inv-check'));
+    selectAllEl.checked = visibleChecks.length > 0 && visibleChecks.every(cb => cb.checked);
+  }
+}
+
+function toggleProductSelection(barcode, checked) {
+  const key = String(barcode || '').trim();
+  if (!key) return;
+  if (checked) selectedBarcodes.add(key);
+  else selectedBarcodes.delete(key);
+  syncBulkDeleteUI();
+}
+
+function toggleSelectAllInv(checked) {
+  const checks = document.querySelectorAll('.inv-check');
+  checks.forEach(cb => {
+    cb.checked = checked;
+    const key = String(cb.value || '').trim();
+    if (!key) return;
+    if (checked) selectedBarcodes.add(key);
+    else selectedBarcodes.delete(key);
+  });
+  syncBulkDeleteUI();
+}
+
+function deleteSelectedProducts() {
+  const count = selectedBarcodes.size;
+  if (count === 0) return;
+
+  if (!confirm(`هل أنت متأكد من حذف ${count} منتج من المخزون؟`)) return;
+
+  products = products.filter(p => !selectedBarcodes.has(String(p.barcode)));
+  selectedBarcodes.clear();
+  saveAll();
+  renderInventory();
+  syncBulkDeleteUI();
+  alert(`تم حذف ${count} منتج بنجاح.`);
 }
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => navigator.serviceWorker.register('./service-worker.js').catch(() => {}));
